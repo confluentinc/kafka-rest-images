@@ -23,14 +23,24 @@ Properties are inherited from a top-level POM. Properties may be overridden on t
 
 This project builds Docker images with Maven. The image installs Confluent Platform packages from `packages.confluent.io`, and Maven needs Confluent's public Maven repository for the parent POMs.
 
-### 1. Check out a `-post` branch
+In the commands below, replace `<version>` with the release you build (for example `8.4.1`) and `<major>.<minor>` with its first two parts (for example `8.4`).
+
+### 1. Switch to a `-post` branch
 
 Build from a release branch whose name ends in `-post`, for example `8.4.1-post`. These match released Confluent Platform versions whose packages are public.
 
 **Do not** build from `master`, `8.x` or `7.x`. These are development branches, and their packages are not public, so the build fails.
 
+If you already have the repository, switch branches:
+
 ```
-git clone --branch 8.4.1-post https://github.com/confluentinc/kafka-rest-images.git
+git checkout <version>-post
+```
+
+Otherwise, clone it on that branch:
+
+```
+git clone --branch <version>-post https://github.com/confluentinc/kafka-rest-images.git
 cd kafka-rest-images
 ```
 
@@ -63,68 +73,77 @@ This repo's `pom.xml` inherits from `io.confluent:common-docker`, which is publi
 </settings>
 ```
 
-### 3. Build the image
+### 3. On macOS with Docker Desktop, set `DOCKER_HOST`
 
-First, find which Maven profile builds the images on your branch. Newer releases build with `docker-fabric8`. On those releases the older `docker` profile still exists but no longer builds images, so the build reports `BUILD SUCCESS` without creating any:
-
-```
-mvn help:all-profiles -N | grep -q 'Profile Id: docker-fabric8' && echo docker-fabric8 || echo docker
-```
-
-Then build with that profile. Replace `8.4.1` and `8.4` with the version of the branch you checked out:
+Maven's Docker plugins look for the Docker daemon socket at `/var/run/docker.sock`, but Docker Desktop on macOS has it at `~/.docker/run/docker.sock`. When using Docker Desktop on macOS, set `DOCKER_HOST` before building:
 
 ```
-mvn clean package -P<profile> -DskipTests \
-    -Ddocker.upstream-registry=docker.io/ \
-    -Ddocker.upstream-tag=8.4.1 \
-    -DCONFLUENT_PACKAGES_REPO='https://packages.confluent.io/rpm/8.4' \
-    -DCONFLUENT_VERSION='8.4.1'
-```
-
-For example, on `8.4.1-post` the profile is `docker-fabric8`, so the command is `mvn clean package -Pdocker-fabric8 -DskipTests ...`.
-
-If the profile is `docker` and you are on a Mac with Apple Silicon, this command fails. See [Apple Silicon and the `docker` profile](#apple-silicon-and-the-docker-profile) below.
-
-To confirm the image was built, check that the `cp-kafka-rest` module takes minutes rather than seconds, and list it:
-
-```
-docker images | grep cp-kafka-rest
-```
-
-What each setting does:
-
-- `CONFLUENT_PACKAGES_REPO` and `CONFLUENT_VERSION` tell the image build which Confluent Platform packages to install. Without them, the package install step inside `docker build` fails.
-- `docker.upstream-registry=docker.io/` and `docker.upstream-tag` make the build pull its base image (for example `confluentinc/cp-base-java-micro:8.4.1`) from Docker Hub. Without them, the build looks for the base image in the `placeholder/` registry, which does not exist. Keep the trailing `/`.
-
-The built image is tagged `placeholder/confluentinc/cp-kafka-rest:<version>-ubi9`, for example `placeholder/confluentinc/cp-kafka-rest:8.4.1-ubi9`. Set `-Ddocker.registry=<your-registry>/` to use a different prefix.
-
-### Docker Desktop on macOS
-
-Maven's Docker plugins look for Docker at `/var/run/docker.sock`. Docker Desktop on macOS uses `~/.docker/run/docker.sock`, so set `DOCKER_HOST` before building:
-
-```
-export DOCKER_HOST=unix://$HOME/.docker/run/docker.sock
+export DOCKER_HOST="unix://${HOME}/.docker/run/docker.sock"
 ```
 
 Without it, the build fails with `No <dockerHost> given, no DOCKER_HOST environment variable`.
 
-### Apple Silicon and the `docker` profile
+### 4. Find the Maven profile that builds the image
 
-Older branches (for example `8.2.0-post`) build with the `docker` profile, which uses an older Maven plugin (`dockerfile-maven-plugin`) that does not run on Apple Silicon. The build fails with `UnsatisfiedLinkError` and `missing compatible architecture (have 'i386,x86_64', need 'arm64e, arm64e.v1, arm64, arm64')`.
+Depending on the release, the image is built by one of two Maven profiles: `docker-fabric8` (newer releases) or `docker` (older releases). List the ones your branch has:
 
-On those branches, build the image with `docker build` instead. Maven is not needed, because the Dockerfile only copies files that are already in the repository. Replace `8.2.0` and `8.2` with the version of the branch you checked out:
+```
+mvn help:all-profiles -N | grep -E 'Profile Id: docker(-fabric8)? ' | sort -u
+```
+
+`help:all-profiles` prints every profile defined in this POM and its parents. `-N` stops it from repeating the list for each module, and `grep` keeps only the two profiles that matter here.
+
+- If `docker-fabric8` is listed, use it, even when `docker` is listed too. On those releases the `docker` profile no longer builds images: a build with it reports `BUILD SUCCESS` without creating any. Go to step 5.
+- If only `docker` is listed (for example on `8.2.0-post`), use `docker`. On a Mac with Apple Silicon, a Maven build with this profile fails, so skip step 5 and go to [Building without Maven](#building-without-maven-apple-silicon-and-the-docker-profile).
+
+### 5. Build the image
+
+The build needs these settings:
+
+- `CONFLUENT_PACKAGES_REPO` and `CONFLUENT_VERSION` tell the image build which Confluent Platform packages to install. Without them, the package install step inside `docker build` fails.
+- `docker.upstream-registry=docker.io/` and `docker.upstream-tag` make the build pull its base image (for example `confluentinc/cp-base-java-micro:8.4.1`) from Docker Hub. Without them, the build looks for the base image in the `placeholder/` registry, which does not exist. Keep the trailing `/`.
+
+With the `docker-fabric8` profile:
+
+```
+mvn clean package -P 'docker-fabric8,!docker' -DskipTests \
+    -Ddocker.upstream-registry=docker.io/ \
+    -Ddocker.upstream-tag=<version> \
+    -DCONFLUENT_PACKAGES_REPO='https://packages.confluent.io/rpm/<major>.<minor>' \
+    -DCONFLUENT_VERSION='<version>'
+```
+
+`!docker` turns the `docker` profile off. Some releases switch it on automatically when `DOCKER_HOST` is set, and it then runs an older plugin next to `docker-fabric8`.
+
+With the `docker` profile, use the same command with `-Pdocker` in place of `-P 'docker-fabric8,!docker'`.
+
+The image is tagged `placeholder/confluentinc/cp-kafka-rest:<version>-ubi9`. Set `-Ddocker.registry=<your-registry>/` to use a different prefix. To check that the image was built and contains the release you asked for, look for the Kafka REST jar of that version in it:
+
+```
+docker run --rm --entrypoint ls placeholder/confluentinc/cp-kafka-rest:<version>-ubi9 /usr/share/java/kafka-rest-lib/kafka-rest-<version>.jar
+```
+
+It prints the jar's path. If the image is missing, `docker run` fails with `Unable to find image`; if it holds a different release, `ls` fails with `No such file or directory`.
+
+### Building without Maven (Apple Silicon and the `docker` profile)
+
+The `docker` profile uses an older Maven plugin (`dockerfile-maven-plugin`) that does not run on Apple Silicon. A Maven build with it fails with `UnsatisfiedLinkError` and `missing compatible architecture (have 'i386,x86_64', need 'arm64e, arm64e.v1, arm64, arm64')`.
+
+On branches where step 4 lists only `docker`, build the image with `docker build` instead. Maven is not needed, because the Dockerfile only copies files that are already in the repository. Run it from the repository root:
 
 ```
 cd kafka-rest
 docker build -f Dockerfile.ubi9 \
     --build-arg DOCKER_UPSTREAM_REGISTRY=docker.io/ \
-    --build-arg DOCKER_UPSTREAM_TAG=8.2.0 \
-    --build-arg CONFLUENT_PACKAGES_REPO=https://packages.confluent.io/rpm/8.2 \
-    --build-arg CONFLUENT_VERSION=8.2.0 \
-    --build-arg PROJECT_VERSION=8.2.0 \
+    --build-arg DOCKER_UPSTREAM_TAG=<version> \
+    --build-arg CONFLUENT_PACKAGES_REPO=https://packages.confluent.io/rpm/<major>.<minor> \
+    --build-arg CONFLUENT_VERSION=<version> \
+    --build-arg PROJECT_VERSION=<version> \
     --build-arg ARTIFACT_ID=cp-kafka-rest \
-    -t placeholder/confluentinc/cp-kafka-rest:8.2.0-ubi9 .
+    -t placeholder/confluentinc/cp-kafka-rest:<version>-ubi9 .
 ```
+
+Check the result with the `docker run` command at the end of step 5.
 
 ## License
 
